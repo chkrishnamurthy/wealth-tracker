@@ -9,32 +9,40 @@
  * ------------------------------------------------------------------------- */
 :root {
   --color-surface-1: #ffffff;
-  --color-surface-2: #f8fafc;
-  --color-surface-3: #f1f5f9;
-  --color-text-primary: #0f172a;
-  --color-text-secondary: #475569;
-  --color-text-muted: #94a3b8;
-  --color-border: rgba(15, 23, 42, 0.08);
-  --color-border-strong: rgba(15, 23, 42, 0.14);
-  --color-gain: #0ecb81;
-  --color-loss: #f6465d;
-  --color-neutral: #848e9c;
-  --color-brand: #2563eb;
+  --color-surface-2: #f8f9fa;
+  --color-surface-3: #f1f3f4;
+  --color-text-primary: #1f1f1f;
+  --color-text-secondary: #444746;
+  --color-text-muted: #5f6368;
+  --color-border: #e8eaed;
+  --color-border-strong: #dadce0;
+  --color-gain: #137333;
+  --color-loss: #a50e0e;
+  --color-gain-bg: #e6f4ea;
+  --color-loss-bg: #fce8e6;
+  --color-neutral: #5f6368;
+  --color-brand: #1a73e8;
+  --color-brand-hover: #1765cc;
 
-  --font-ui: "Inter", system-ui, -apple-system, sans-serif;
-  --font-data: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-ui: "Google Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-data: "Google Sans", "Inter", system-ui, sans-serif;
 }
 
 [data-theme="dark"] {
-  --color-surface-1: #0b0e13;
-  --color-surface-2: #12161d;
-  --color-surface-3: #1a2029;
-  --color-text-primary: #e6e9ef;
-  --color-text-secondary: #9aa4b2;
-  --color-text-muted: #5c6470;
-  --color-border: rgba(255, 255, 255, 0.06);
-  --color-border-strong: rgba(255, 255, 255, 0.12);
-  --color-brand: #60a5fa;
+  --color-surface-1: #131314;
+  --color-surface-2: #1e1f20;
+  --color-surface-3: #282a2c;
+  --color-text-primary: #e3e3e3;
+  --color-text-secondary: #c4c7c5;
+  --color-text-muted: #969ba1;
+  --color-border: #3c4043;
+  --color-border-strong: #5f6368;
+  --color-gain: #81c995;
+  --color-loss: #f28b82;
+  --color-gain-bg: rgba(129, 201, 149, 0.12);
+  --color-loss-bg: rgba(242, 139, 130, 0.12);
+  --color-brand: #8ab4f8;
+  --color-brand-hover: #aecbfa;
 }
 
 html,

@@ -1,8 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { StatCard } from "@/components/data-display/StatCard";
-import { PriceChange } from "@/components/data-display/PriceChange";
+import { ChangePill } from "@/components/data-display/ChangePill";
 import { formatCurrency } from "@/lib/utils/format";
 
 interface Summary {
@@ -18,42 +17,64 @@ interface Summary {
 export function PortfolioSummaryBar({ summary }: { summary: Summary }) {
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <StatCard
-        label="Total Value"
+      <Stat
+        label="Total value"
         value={formatCurrency(summary.totalValue)}
-        sub={
-          <PriceChange value={summary.dayPnLPercent} size="sm" />
-        }
+        sub={<ChangePill value={summary.dayPnLPercent} size="sm" />}
       />
-      <StatCard
+      <Stat
         label="Day P&L"
+        valueClassName={summary.dayPnL >= 0 ? "text-gain" : "text-loss"}
         value={
-          <span className={summary.dayPnL >= 0 ? "text-gain" : "text-loss"}>
-            {summary.dayPnL >= 0 ? "+" : ""}
-            {formatCurrency(summary.dayPnL)}
-          </span>
+          (summary.dayPnL >= 0 ? "+" : "") + formatCurrency(summary.dayPnL)
         }
-        sub={<PriceChange value={summary.dayPnLPercent} size="sm" />}
+        sub={<ChangePill value={summary.dayPnLPercent} size="sm" />}
       />
-      <StatCard
-        label="Total Return"
+      <Stat
+        label="Total return"
+        valueClassName={summary.totalPnL >= 0 ? "text-gain" : "text-loss"}
         value={
-          <span className={summary.totalPnL >= 0 ? "text-gain" : "text-loss"}>
-            {summary.totalPnL >= 0 ? "+" : ""}
-            {formatCurrency(summary.totalPnL)}
-          </span>
+          (summary.totalPnL >= 0 ? "+" : "") + formatCurrency(summary.totalPnL)
         }
-        sub={<PriceChange value={summary.totalPnLPercent} size="sm" />}
+        sub={<ChangePill value={summary.totalPnLPercent} size="sm" />}
       />
-      <StatCard
+      <Stat
         label="Invested"
         value={formatCurrency(summary.totalInvested)}
         sub={
-          <span className="text-fg-muted text-xs">
+          <span className="text-xs text-fg-muted">
             {summary.holdingsCount} holdings
           </span>
         }
       />
+    </div>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  sub,
+  valueClassName,
+}: {
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  valueClassName?: string;
+}) {
+  return (
+    <div className="rounded-2xl border border-border bg-bg-base p-5">
+      <div className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+        {label}
+      </div>
+      <div
+        className={`mt-2 text-2xl font-semibold tabular-nums text-fg-primary ${
+          valueClassName ?? ""
+        }`}
+      >
+        {value}
+      </div>
+      {sub && <div className="mt-2">{sub}</div>}
     </div>
   );
 }

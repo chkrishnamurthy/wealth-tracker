@@ -1,30 +1,6 @@
 import type { Quote } from "@portfolio/shared";
 import type { IMarketDataProvider } from "./IMarketDataProvider.js";
 
-// Deterministic seeded base prices so dev sessions feel consistent
-const BASE_PRICES: Record<string, number> = {
-  AAPL: 192.5,
-  MSFT: 432.1,
-  GOOGL: 178.2,
-  AMZN: 186.3,
-  NVDA: 875.4,
-  META: 502.8,
-  TSLA: 245.6,
-  AVGO: 1620.0,
-  AMD: 158.9,
-  NFLX: 685.2,
-  JPM: 198.4,
-  V: 282.5,
-  MA: 478.3,
-  WMT: 80.2,
-  XOM: 118.7,
-  CVX: 159.8,
-  PG: 167.1,
-  KO: 62.4,
-  PEP: 168.3,
-  DIS: 95.6,
-};
-
 interface SymbolState {
   price: number;
   previousClose: number;
@@ -33,21 +9,27 @@ interface SymbolState {
   volume: number;
 }
 
+// In the new schema the provider works in symbol-space (how the outside world
+// references securities). The MarketDataService maps symbol <-> assetId at the
+// boundary, so this class stays unaware of internal IDs.
 export class MockMarketDataProvider implements IMarketDataProvider {
   private state = new Map<string, SymbolState>();
   private handlers = new Set<(quote: Quote) => void>();
   private timer: NodeJS.Timeout | null = null;
   private readonly tickIntervalMs: number;
 
-  constructor(tickIntervalMs = 1500) {
+  constructor(
+    initialStates: Array<{ symbol: string; price: number; previousClose: number; volume: number }>,
+    tickIntervalMs = 1500,
+  ) {
     this.tickIntervalMs = tickIntervalMs;
-    for (const [symbol, base] of Object.entries(BASE_PRICES)) {
-      this.state.set(symbol, {
-        price: base,
-        previousClose: base * (1 - (Math.random() * 0.04 - 0.02)),
-        dayHigh: base * 1.01,
-        dayLow: base * 0.99,
-        volume: Math.floor(1_000_000 + Math.random() * 50_000_000),
+    for (const init of initialStates) {
+      this.state.set(init.symbol, {
+        price: init.price,
+        previousClose: init.previousClose,
+        dayHigh: Math.max(init.price, init.previousClose) * 1.005,
+        dayLow: Math.min(init.price, init.previousClose) * 0.995,
+        volume: init.volume,
       });
     }
   }
@@ -86,12 +68,10 @@ export class MockMarketDataProvider implements IMarketDataProvider {
 
   private tick(): void {
     for (const [symbol, s] of this.state.entries()) {
-      // Random walk: drift centered around 0, volatility ~0.3%
       const driftPercent = (Math.random() - 0.5) * 0.006;
-      const newPrice = Math.max(0.01, s.price * (1 + driftPercent));
-      s.price = newPrice;
-      if (newPrice > s.dayHigh) s.dayHigh = newPrice;
-      if (newPrice < s.dayLow) s.dayLow = newPrice;
+      s.price = Math.max(0.01, s.price * (1 + driftPercent));
+      if (s.price > s.dayHigh) s.dayHigh = s.price;
+      if (s.price < s.dayLow) s.dayLow = s.price;
       s.volume += Math.floor(Math.random() * 10_000);
 
       const quote = this.toQuote(symbol, s);

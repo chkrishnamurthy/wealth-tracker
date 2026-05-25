@@ -1,61 +1,115 @@
+import { Prisma } from "@prisma/client";
 import type { GraphQLContext } from "../context.js";
-import { computeHoldings } from "../../services/portfolio/HoldingCalculator.js";
-import type { Quote } from "@portfolio/shared";
+import { sectorCodeToEnum } from "../../services/market/sectorMapping.js";
 
-async function loadPortfolio(ctx: GraphQLContext, portfolioId: string) {
-  const portfolio = await ctx.prisma.portfolio.findFirst({
-    where: { id: portfolioId, userId: ctx.userId },
-    include: {
-      transactions: { orderBy: { executedAt: "desc" } },
-    },
-  });
-  return portfolio;
+// Map UI-facing TransactionType enum to Prisma's expanded enum.
+const TX_TYPE_MAP: Record<string, string> = {
+  BUY: "BUY",
+  SELL: "SELL",
+  DIVIDEND: "DIVIDEND_REINVEST",
+  SPLIT: "SPLIT_ADJUST",
+};
+
+const TX_TYPE_MAP_REVERSE: Record<string, string> = {
+  BUY: "BUY",
+  SELL: "SELL",
+  DIVIDEND_REINVEST: "DIVIDEND",
+  SPLIT_ADJUST: "SPLIT",
+  TRANSFER_IN: "BUY",
+  TRANSFER_OUT: "SELL",
+  FEE: "SELL",
+};
+
+interface AssetWithStock {
+  id: string;
+  symbol: string;
+  name: string;
+  exchangeCode: string;
+  stock: {
+    sectorCode: string | null;
+  } | null;
+}
+
+// Shapes an Asset+Stock join into the GraphQL Stock type the frontend expects.
+function shapeStock(asset: AssetWithStock) {
+  return {
+    symbol: asset.symbol,
+    name: asset.name,
+    exchange: asset.exchangeCode,
+    sector: sectorCodeToEnum(asset.stock?.sectorCode),
+    logoUrl: null,
+  };
 }
 
 async function buildPortfolioGraph(
   ctx: GraphQLContext,
-  portfolio: NonNullable<Awaited<ReturnType<typeof loadPortfolio>>>,
+  portfolio: {
+    id: string;
+    name: string;
+    description: string | null;
+    baseCurrency: string;
+    createdAt: Date;
+  },
 ) {
-  const symbols = Array.from(
-    new Set(portfolio.transactions.map((t) => t.symbol)),
-  );
-  const quotes = await ctx.market.getQuotes(symbols);
-  const quoteMap = new Map<string, Quote | null>(
-    symbols.map((s) => [s, quotes.find((q) => q.symbol === s) ?? null]),
-  );
+  // Read holdings + their assets + stock specializations in a single query
+  const holdings = await ctx.prisma.holding.findMany({
+    where: { portfolioId: portfolio.id },
+    include: { asset: { include: { stock: true } } },
+  });
 
-  const holdings = computeHoldings(portfolio.transactions, quoteMap);
-  const totalValue = holdings.reduce((a, h) => a + h.currentValue, 0);
-  const totalInvested = holdings.reduce((a, h) => a + h.invested, 0);
-  const dayPnL = holdings.reduce((a, h) => a + h.dayChange, 0);
+  const symbols = holdings.map((h) => h.asset.symbol);
+  const quotes = await ctx.market.getQuotes(symbols);
+  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
+
+  // Compute live values per holding from materialized cost basis + live quote
+  const enriched = holdings.map((h) => {
+    const symbol = h.asset.symbol;
+    const quote = quoteBySymbol.get(symbol);
+    const quantity = Number(h.quantity);
+    const avgCost = Number(h.avgCostBasis);
+    const invested = Number(h.totalCost);
+    const price = quote?.price ?? avgCost;
+    const previousClose = quote?.previousClose ?? price;
+    const currentValue = quantity * price;
+    const unrealizedPnL = currentValue - invested;
+    const unrealizedPnLPercent =
+      invested > 0 ? (unrealizedPnL / invested) * 100 : 0;
+    const dayChange = (price - previousClose) * quantity;
+    const dayChangePercent =
+      previousClose > 0 ? ((price - previousClose) / previousClose) * 100 : 0;
+
+    return {
+      symbol,
+      stock: shapeStock(h.asset),
+      quantity,
+      avgCostBasis: avgCost,
+      invested,
+      currentValue,
+      unrealizedPnL,
+      unrealizedPnLPercent,
+      dayChange,
+      dayChangePercent,
+      // allocationPercent filled in below
+      allocationPercent: 0,
+      _sector: sectorCodeToEnum(h.asset.stock?.sectorCode),
+    };
+  });
+
+  const totalValue = enriched.reduce((a, h) => a + h.currentValue, 0);
+  const totalInvested = enriched.reduce((a, h) => a + h.invested, 0);
+  const dayPnL = enriched.reduce((a, h) => a + h.dayChange, 0);
   const previousDayValue = totalValue - dayPnL;
 
-  const stocks = await ctx.prisma.stock.findMany({
-    where: { symbol: { in: symbols } },
-  });
-  const stockMap = new Map(stocks.map((s) => [s.symbol, s]));
-
-  const enrichedHoldings = holdings.map((h) => ({
-    ...h,
-    allocationPercent: totalValue > 0 ? (h.currentValue / totalValue) * 100 : 0,
-    stock: stockMap.get(h.symbol) ?? {
-      symbol: h.symbol,
-      name: h.symbol,
-      exchange: "UNKNOWN",
-      sector: "TECHNOLOGY",
-      logoUrl: null,
-    },
-  }));
-
-  const sectorAggregate = new Map<string, number>();
-  for (const h of enrichedHoldings) {
-    const sector = h.stock.sector;
-    sectorAggregate.set(
-      sector,
-      (sectorAggregate.get(sector) ?? 0) + h.currentValue,
-    );
+  for (const h of enriched) {
+    h.allocationPercent = totalValue > 0 ? (h.currentValue / totalValue) * 100 : 0;
   }
-  const sectorAllocation = Array.from(sectorAggregate.entries()).map(
+
+  // Sector allocation (denormalize per portfolio-graph response)
+  const sectorTotals = new Map<string, number>();
+  for (const h of enriched) {
+    sectorTotals.set(h._sector, (sectorTotals.get(h._sector) ?? 0) + h.currentValue);
+  }
+  const sectorAllocation = Array.from(sectorTotals.entries()).map(
     ([sector, value]) => ({
       sector,
       value,
@@ -63,11 +117,31 @@ async function buildPortfolioGraph(
     }),
   );
 
+  // Transactions: most recent first, joined with assets
+  const txs = await ctx.prisma.transaction.findMany({
+    where: { portfolioId: portfolio.id, deletedAt: null },
+    orderBy: { executedAt: "desc" },
+    include: { asset: { include: { stock: true } } },
+  });
+
+  const transactions = txs.map((t) => ({
+    id: t.id,
+    portfolioId: t.portfolioId,
+    symbol: t.asset.symbol,
+    stock: shapeStock(t.asset),
+    type: TX_TYPE_MAP_REVERSE[t.type] ?? "BUY",
+    quantity: Number(t.quantity),
+    price: Number(t.price),
+    fees: Number(t.fees),
+    executedAt: t.executedAt,
+    notes: t.notes,
+  }));
+
   return {
     id: portfolio.id,
     name: portfolio.name,
     description: portfolio.description,
-    currency: portfolio.currency,
+    currency: portfolio.baseCurrency,
     createdAt: portfolio.createdAt,
     summary: {
       totalValue,
@@ -80,19 +154,10 @@ async function buildPortfolioGraph(
       dayPnL,
       dayPnLPercent:
         previousDayValue > 0 ? (dayPnL / previousDayValue) * 100 : 0,
-      holdingsCount: enrichedHoldings.length,
+      holdingsCount: enriched.length,
     },
-    holdings: enrichedHoldings,
-    transactions: portfolio.transactions.map((t) => ({
-      ...t,
-      stock: stockMap.get(t.symbol) ?? {
-        symbol: t.symbol,
-        name: t.symbol,
-        exchange: "UNKNOWN",
-        sector: "TECHNOLOGY",
-        logoUrl: null,
-      },
-    })),
+    holdings: enriched,
+    transactions,
     sectorAllocation,
   };
 }
@@ -101,9 +166,8 @@ export const portfolioResolvers = {
   Query: {
     portfolios: async (_: unknown, __: unknown, ctx: GraphQLContext) => {
       const portfolios = await ctx.prisma.portfolio.findMany({
-        where: { userId: ctx.userId },
+        where: { userId: ctx.userId, deletedAt: null },
         orderBy: { createdAt: "asc" },
-        include: { transactions: true },
       });
       return Promise.all(portfolios.map((p) => buildPortfolioGraph(ctx, p)));
     },
@@ -113,7 +177,9 @@ export const portfolioResolvers = {
       args: { id: string },
       ctx: GraphQLContext,
     ) => {
-      const portfolio = await loadPortfolio(ctx, args.id);
+      const portfolio = await ctx.prisma.portfolio.findFirst({
+        where: { id: args.id, userId: ctx.userId, deletedAt: null },
+      });
       if (!portfolio) return null;
       return buildPortfolioGraph(ctx, portfolio);
     },
@@ -132,9 +198,8 @@ export const portfolioResolvers = {
           userId: ctx.userId,
           name: args.input.name,
           description: args.input.description,
-          currency: args.input.currency ?? "USD",
+          baseCurrency: args.input.currency ?? "USD",
         },
-        include: { transactions: true },
       });
       return buildPortfolioGraph(ctx, created);
     },
@@ -144,8 +209,10 @@ export const portfolioResolvers = {
       args: { id: string },
       ctx: GraphQLContext,
     ) => {
-      await ctx.prisma.portfolio.deleteMany({
+      // Soft delete
+      await ctx.prisma.portfolio.updateMany({
         where: { id: args.id, userId: ctx.userId },
+        data: { deletedAt: new Date() },
       });
       return true;
     },
@@ -166,38 +233,55 @@ export const portfolioResolvers = {
       },
       ctx: GraphQLContext,
     ) => {
-      const owned = await ctx.prisma.portfolio.findFirst({
-        where: { id: args.input.portfolioId, userId: ctx.userId },
-        select: { id: true },
+      const portfolio = await ctx.prisma.portfolio.findFirst({
+        where: {
+          id: args.input.portfolioId,
+          userId: ctx.userId,
+          deletedAt: null,
+        },
+        select: { id: true, baseCurrency: true },
       });
-      if (!owned) throw new Error("Portfolio not found");
+      if (!portfolio) throw new Error("Portfolio not found");
+
+      const symbol = args.input.symbol.toUpperCase();
+      const asset = await ctx.prisma.asset.findFirst({
+        where: { symbol, isActive: true },
+        include: { stock: true },
+      });
+      if (!asset) throw new Error(`Unknown symbol: ${symbol}`);
+
+      const prismaType =
+        TX_TYPE_MAP[args.input.type] ?? args.input.type;
 
       const tx = await ctx.prisma.transaction.create({
         data: {
-          portfolioId: args.input.portfolioId,
-          symbol: args.input.symbol.toUpperCase(),
-          type: args.input.type,
-          quantity: args.input.quantity,
-          price: args.input.price,
-          fees: args.input.fees ?? 0,
+          portfolioId: portfolio.id,
+          assetId: asset.id,
+          type: prismaType as "BUY" | "SELL",
+          quantity: new Prisma.Decimal(args.input.quantity),
+          price: new Prisma.Decimal(args.input.price),
+          fees: new Prisma.Decimal(args.input.fees ?? 0),
+          currency: portfolio.baseCurrency,
           executedAt: args.input.executedAt ?? new Date(),
           notes: args.input.notes,
         },
       });
 
-      const stock = await ctx.prisma.stock.findUnique({
-        where: { symbol: tx.symbol },
-      });
+      // Recompute the materialized Holding synchronously.
+      // Production: enqueue OutboxEvent and let a worker rebuild.
+      await ctx.holdings.rebuildHolding(portfolio.id, asset.id);
 
       return {
-        ...tx,
-        stock: stock ?? {
-          symbol: tx.symbol,
-          name: tx.symbol,
-          exchange: "UNKNOWN",
-          sector: "TECHNOLOGY",
-          logoUrl: null,
-        },
+        id: tx.id,
+        portfolioId: tx.portfolioId,
+        symbol: asset.symbol,
+        stock: shapeStock(asset),
+        type: TX_TYPE_MAP_REVERSE[tx.type] ?? "BUY",
+        quantity: Number(tx.quantity),
+        price: Number(tx.price),
+        fees: Number(tx.fees),
+        executedAt: tx.executedAt,
+        notes: tx.notes,
       };
     },
 
@@ -206,12 +290,20 @@ export const portfolioResolvers = {
       args: { id: string },
       ctx: GraphQLContext,
     ) => {
-      const tx = await ctx.prisma.transaction.findUnique({
-        where: { id: args.id },
-        select: { portfolio: { select: { userId: true } } },
+      const tx = await ctx.prisma.transaction.findFirst({
+        where: {
+          id: args.id,
+          portfolio: { userId: ctx.userId },
+        },
+        select: { id: true, portfolioId: true, assetId: true },
       });
-      if (!tx || tx.portfolio.userId !== ctx.userId) return false;
-      await ctx.prisma.transaction.delete({ where: { id: args.id } });
+      if (!tx) return false;
+
+      await ctx.prisma.transaction.update({
+        where: { id: tx.id },
+        data: { deletedAt: new Date() },
+      });
+      await ctx.holdings.rebuildHolding(tx.portfolioId, tx.assetId);
       return true;
     },
   },

@@ -1,25 +1,12 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
 import { ApolloProviders } from "@/lib/apollo/provider";
 import { ThemeSync, themeBootstrapScript } from "@/components/ThemeScript";
-import { Sidebar } from "@/components/layout/Sidebar";
-import { TopBar } from "@/components/layout/TopBar";
+import { Header } from "@/components/layout/Header";
 import "@/styles/globals.css";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-ui",
-  display: "swap",
-});
-const jetbrains = JetBrains_Mono({
-  subsets: ["latin"],
-  variable: "--font-data",
-  display: "swap",
-});
-
 export const metadata: Metadata = {
-  title: "Portfolio",
-  description: "Real-time stock portfolio tracking",
+  title: "Google Finance",
+  description: "Stocks, ETFs, mutual funds, and more",
 };
 
 export default function RootLayout({
@@ -32,17 +19,12 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
       </head>
-      <body className={`${inter.variable} ${jetbrains.variable}`}>
+      <body className="min-h-screen bg-bg-base text-fg-primary antialiased">
         <ThemeSync />
         <ApolloProviders>
-          <div className="flex h-screen overflow-hidden">
-            <Sidebar />
-            <div className="flex-1 flex flex-col min-w-0">
-              <TopBar />
-              <main className="flex-1 overflow-y-auto bg-bg-subtle/40">
-                {children}
-              </main>
-            </div>
+          <div className="flex min-h-screen flex-col">
+            <Header />
+            <main className="flex-1">{children}</main>
           </div>
         </ApolloProviders>
       </body>

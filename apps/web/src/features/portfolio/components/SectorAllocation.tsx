@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { formatCurrency } from "@/lib/utils/format";
 
 interface SectorRow {
@@ -11,16 +10,16 @@ interface SectorRow {
 }
 
 const SECTOR_COLORS: Record<string, string> = {
-  TECHNOLOGY: "#3b82f6",
-  COMMUNICATION: "#8b5cf6",
-  FINANCIALS: "#0ecb81",
-  CONSUMER: "#f59e0b",
-  HEALTHCARE: "#ec4899",
-  ENERGY: "#ef4444",
-  INDUSTRIALS: "#06b6d4",
-  UTILITIES: "#64748b",
-  MATERIALS: "#84cc16",
-  REAL_ESTATE: "#a855f7",
+  TECHNOLOGY: "#1A73E8",
+  COMMUNICATION: "#9334E6",
+  FINANCIALS: "#0F9D58",
+  CONSUMER: "#F4B400",
+  HEALTHCARE: "#E91E63",
+  ENERGY: "#EA4335",
+  INDUSTRIALS: "#00ACC1",
+  UTILITIES: "#5F6368",
+  MATERIALS: "#7CB342",
+  REAL_ESTATE: "#FF6D01",
 };
 
 const SECTOR_LABEL: Record<string, string> = {
@@ -40,50 +39,46 @@ export function SectorAllocation({ sectors }: { sectors: SectorRow[] }) {
   const sorted = [...sectors].sort((a, b) => b.value - a.value);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Sector Allocation</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="flex h-2 w-full overflow-hidden rounded-full bg-bg-muted">
-          {sorted.map((s) => (
+    <div className="rounded-2xl border border-border bg-bg-base p-5">
+      <h3 className="text-sm font-semibold text-fg-primary mb-4">
+        Sector allocation
+      </h3>
+
+      <div className="flex h-2 w-full overflow-hidden rounded-full bg-bg-subtle">
+        {sorted.map((s) => (
+          <div
+            key={s.sector}
+            className="h-full transition-all"
+            style={{
+              width: `${s.percent}%`,
+              backgroundColor: SECTOR_COLORS[s.sector] ?? "#94a3b8",
+            }}
+            title={`${SECTOR_LABEL[s.sector] ?? s.sector}: ${s.percent.toFixed(1)}%`}
+          />
+        ))}
+      </div>
+
+      <div className="mt-4 space-y-2">
+        {sorted.map((s) => (
+          <div key={s.sector} className="flex items-center gap-3 text-sm">
             <div
-              key={s.sector}
-              className="h-full transition-all"
+              className="h-2.5 w-2.5 rounded-sm shrink-0"
               style={{
-                width: `${s.percent}%`,
                 backgroundColor: SECTOR_COLORS[s.sector] ?? "#94a3b8",
               }}
-              title={`${SECTOR_LABEL[s.sector] ?? s.sector}: ${s.percent.toFixed(1)}%`}
             />
-          ))}
-        </div>
-        <div className="space-y-1.5">
-          {sorted.map((s) => (
-            <div key={s.sector} className="flex items-center gap-3 text-sm">
-              <div
-                className="h-2.5 w-2.5 rounded-sm shrink-0"
-                style={{ backgroundColor: SECTOR_COLORS[s.sector] ?? "#94a3b8" }}
-              />
-              <span className="text-fg-secondary flex-1">
-                {SECTOR_LABEL[s.sector] ?? s.sector}
-              </span>
-              <span
-                data-numeric
-                className="text-fg-muted text-xs tabular-nums"
-              >
-                {formatCurrency(s.value)}
-              </span>
-              <span
-                data-numeric
-                className="text-fg-primary text-xs font-medium tabular-nums w-12 text-right"
-              >
-                {s.percent.toFixed(1)}%
-              </span>
-            </div>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
+            <span className="text-fg-secondary flex-1 text-sm">
+              {SECTOR_LABEL[s.sector] ?? s.sector}
+            </span>
+            <span className="text-xs text-fg-muted tabular-nums">
+              {formatCurrency(s.value)}
+            </span>
+            <span className="text-xs font-medium text-fg-primary tabular-nums w-12 text-right">
+              {s.percent.toFixed(1)}%
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

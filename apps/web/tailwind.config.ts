@@ -22,10 +22,19 @@ const config: Config = {
           DEFAULT: "var(--color-border)",
           strong: "var(--color-border-strong)",
         },
-        gain: "var(--color-gain)",
-        loss: "var(--color-loss)",
+        gain: {
+          DEFAULT: "var(--color-gain)",
+          bg: "var(--color-gain-bg)",
+        },
+        loss: {
+          DEFAULT: "var(--color-loss)",
+          bg: "var(--color-loss-bg)",
+        },
         neutral: "var(--color-neutral)",
-        brand: "var(--color-brand)",
+        brand: {
+          DEFAULT: "var(--color-brand)",
+          hover: "var(--color-brand-hover)",
+        },
       },
       fontFamily: {
         ui: ["var(--font-ui)", "system-ui", "sans-serif"],

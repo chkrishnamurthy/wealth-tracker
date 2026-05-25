@@ -7,6 +7,7 @@ import { schema } from "./graphql/schema.js";
 import { buildContext } from "./graphql/context.js";
 import { MarketDataService } from "./services/market/MarketDataService.js";
 import { MockMarketDataProvider } from "./services/market/MockMarketDataProvider.js";
+import { HoldingService } from "./services/portfolio/HoldingService.js";
 
 const PORT = Number(process.env.PORT ?? 4000);
 const DEV_USER_ID = "dev-user";
@@ -26,12 +27,39 @@ async function ensureDevUser() {
 async function main() {
   await ensureDevUser();
 
-  const market = new MarketDataService(new MockMarketDataProvider());
+  // Hydrate market data from the DB first so the provider boots with the
+  // exact set of symbols (and their seeded prices) as the asset table.
+  const bootstrapAssets = await prisma.asset.findMany({
+    where: { isActive: true, quote: { isNot: null } },
+    include: { quote: true },
+  });
+  const initialState = bootstrapAssets.flatMap((a) =>
+    a.quote
+      ? [{
+          symbol: a.symbol,
+          price: Number(a.quote.price),
+          previousClose: Number(a.quote.previousClose),
+          volume: Number(a.quote.volume),
+        }]
+      : [],
+  );
+
+  const provider = new MockMarketDataProvider(initialState);
+  const market = new MarketDataService(prisma, provider);
+  await market.hydrate();
   market.start();
+
+  const holdings = new HoldingService(prisma);
 
   const yoga = createYoga({
     schema,
-    context: () => buildContext({ prisma, market, devUserId: DEV_USER_ID }),
+    context: () =>
+      buildContext({
+        prisma,
+        market,
+        holdings,
+        devUserId: DEV_USER_ID,
+      }),
     graphqlEndpoint: "/graphql",
     cors: {
       origin: ["http://localhost:3000"],
@@ -52,13 +80,19 @@ async function main() {
       execute: (args: any) => args.rootValue.execute(args),
       subscribe: (args: any) => args.rootValue.subscribe(args),
       onSubscribe: async (ctx, _id, params) => {
-        const { schema: yogaSchema, execute, subscribe, contextFactory, parse, validate } =
-          yoga.getEnveloped({
-            ...ctx,
-            req: ctx.extra.request,
-            socket: ctx.extra.socket,
-            params,
-          });
+        const {
+          schema: yogaSchema,
+          execute,
+          subscribe,
+          contextFactory,
+          parse,
+          validate,
+        } = yoga.getEnveloped({
+          ...ctx,
+          req: ctx.extra.request,
+          socket: ctx.extra.socket,
+          params,
+        });
 
         const args = {
           schema: yogaSchema,

@@ -1,145 +1,856 @@
-// Stock Portfolio Platform — Prisma schema
-// Datasource is SQLite for local dev; swap to postgresql for Neon in production.
-// Schema is provider-agnostic — no SQLite-specific types used.
+// =============================================================================
+//  Stock Portfolio Platform — Production Prisma Schema (Neon PostgreSQL 16)
+//
+//  Design pillars enforced here:
+//    1. Symbols change, identities don't  → Holdings/Transactions key on Asset.id
+//    2. Transactions are immutable        → Edits become correctionOf entries
+//    3. Money is Decimal, never Float     → Decimal(20,8) for prices, (20,2) for totals
+//    4. Holdings are materialized         → Maintained on transaction mutation
+//    5. Polymorphic asset taxonomy        → Asset supertype + Stock/Etf/Crypto specializations
+//
+//  Tables marked "PARTITION-READY" are designed to be range-partitioned by month
+//  via raw SQL migrations after the initial schema push. Schema declarations
+//  remain unchanged when partitioning is applied.
+// =============================================================================
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_DIRECT")
 }
 
+// =============================================================================
+//  ENUMS
+// =============================================================================
+
+enum AssetType {
+  STOCK
+  ETF
+  MUTUAL_FUND
+  CRYPTO
+  INDEX
+  BOND
+  COMMODITY
+  FOREX
+}
+
+enum TransactionType {
+  BUY
+  SELL
+  DIVIDEND_REINVEST
+  TRANSFER_IN
+  TRANSFER_OUT
+  SPLIT_ADJUST
+  FEE
+}
+
+enum LotMethod {
+  FIFO
+  LIFO
+  HIFO
+  SPECIFIC
+  AVERAGE
+}
+
+enum CorporateActionType {
+  SPLIT
+  REVERSE_SPLIT
+  MERGER
+  SPINOFF
+  TICKER_CHANGE
+  DELISTING
+}
+
+enum AlertType {
+  PRICE_ABOVE
+  PRICE_BELOW
+  CHANGE_PERCENT_UP
+  CHANGE_PERCENT_DOWN
+  VOLUME_SPIKE
+  MOVING_AVERAGE_CROSS
+  EARNINGS_DATE
+  DIVIDEND_DATE
+}
+
+enum AlertState {
+  ACTIVE
+  TRIGGERED
+  PAUSED
+  EXPIRED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  PUSH
+  SMS
+  WEBHOOK
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  DELIVERED
+  FAILED
+  READ
+}
+
+enum SnapshotPeriod {
+  INTRADAY
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+  ENTERPRISE
+}
+
+// =============================================================================
+//  IDENTITY ZONE
+// =============================================================================
+
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  imageUrl      String?
+  passwordHash  String?
+
+  plan         SubscriptionPlan @default(FREE)
+  baseCurrency String           @default("USD")
+  timezone     String           @default("UTC")
+  locale       String           @default("en-US")
+
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  lastSeenAt DateTime?
+  deletedAt  DateTime?
+
+  accounts                Account[]
+  sessions                Session[]
+  preferences             UserPreference?
+  apiKeys                 ApiKey[]
+  portfolios              Portfolio[]
+  watchlists              Watchlist[]
+  alerts                  Alert[]
+  notifications           Notification[]
+  deviceTokens            DeviceToken[]
+  notificationPreferences NotificationPreference[]
+  auditLogs               AuditLog[]
+
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  provider          String
+  providerAccountId String
+  type              String
+  accessToken       String? @db.Text
+  refreshToken      String? @db.Text
+  expiresAt         Int?
+  tokenType         String?
+  scope             String?
+  idToken           String? @db.Text
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  sessionToken String   @unique
+  expiresAt    DateTime
+  userAgent    String?
+  ipAddress    String?
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model UserPreference {
+  userId           String    @id
+  defaultLotMethod LotMethod @default(FIFO)
+  showAfterHours   Boolean   @default(true)
+  theme            String    @default("system")
+  numberFormat     String    @default("en-US")
+  features         Json      @default("{}")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  userId     String
+  name       String
+  keyHash    String    @unique
+  prefix     String
+  scopes     String[]
+  lastUsedAt DateTime?
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
+  revokedAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("api_keys")
+}
+
+// =============================================================================
+//  ASSET TAXONOMY (Polymorphic, table-per-type)
+// =============================================================================
+
+model Asset {
+  id           String    @id @default(cuid())
+  symbol       String
+  type         AssetType
+  name         String
+  exchangeCode String
+  currency     String
+  isin         String?
+  cusip        String?
+  figi         String?
+  isActive     Boolean   @default(true)
+  delistedAt   DateTime?
+
+  searchText String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  portfolios Portfolio[]
-  watchlists Watchlist[]
-  alerts     Alert[]
+  stock      Stock?
+  etf        Etf?
+  mutualFund MutualFund?
+  crypto     Crypto?
+  index      IndexAsset?
+
+  exchange         Exchange          @relation(fields: [exchangeCode], references: [code])
+  quote            Quote?
+  priceBars        PriceBar[]
+  holdings         Holding[]
+  transactions     Transaction[]
+  watchlistItems   WatchlistItem[]
+  alerts           Alert[]
+  corporateActions CorporateAction[]
+  dividends        Dividend[]
+
+  @@unique([symbol, exchangeCode])
+  @@index([type, isActive])
+  @@index([figi])
+  @@index([isin])
+  @@index([symbol])
+  @@map("assets")
 }
 
+model Stock {
+  assetId           String   @id
+  sectorCode        String?
+  industryCode      String?
+  marketCap         Decimal? @db.Decimal(20, 2)
+  sharesOutstanding Decimal? @db.Decimal(20, 0)
+  peRatio           Decimal? @db.Decimal(10, 4)
+  pbRatio           Decimal? @db.Decimal(10, 4)
+  dividendYield     Decimal? @db.Decimal(8, 4)
+  beta              Decimal? @db.Decimal(8, 4)
+  yearHigh          Decimal? @db.Decimal(20, 8)
+  yearLow           Decimal? @db.Decimal(20, 8)
+  avgVolume         Decimal? @db.Decimal(20, 0)
+  founded           Int?
+  employees         Int?
+  website           String?
+  description       String?  @db.Text
+  ceo               String?
+  headquarters      String?
+  updatedAt         DateTime @updatedAt
+
+  asset    Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  sector   Sector?   @relation(fields: [sectorCode], references: [code])
+  industry Industry? @relation(fields: [industryCode], references: [code])
+
+  @@index([sectorCode])
+  @@index([industryCode])
+  @@index([marketCap(sort: Desc)])
+  @@map("stocks")
+}
+
+model Etf {
+  assetId       String    @id
+  issuer        String
+  expenseRatio  Decimal   @db.Decimal(8, 6)
+  aum           Decimal?  @db.Decimal(20, 2)
+  inceptionDate DateTime?
+  trackingIndex String?
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@map("etfs")
+}
+
+model MutualFund {
+  assetId       String    @id
+  issuer        String
+  expenseRatio  Decimal   @db.Decimal(8, 6)
+  navFrequency  String    @default("DAILY")
+  inceptionDate DateTime?
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@map("mutual_funds")
+}
+
+model Crypto {
+  assetId           String   @id
+  blockchain        String?
+  contractAddress   String?
+  circulatingSupply Decimal? @db.Decimal(36, 8)
+  totalSupply       Decimal? @db.Decimal(36, 8)
+  maxSupply         Decimal? @db.Decimal(36, 8)
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@map("cryptos")
+}
+
+model IndexAsset {
+  assetId            String  @id
+  components         Json
+  rebalanceFrequency String?
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@map("indices")
+}
+
+model Exchange {
+  code      String  @id
+  name      String
+  country   String
+  timezone  String
+  openTime  String?
+  closeTime String?
+  currency  String
+
+  assets Asset[]
+
+  @@map("exchanges")
+}
+
+model Sector {
+  code String @id
+  name String
+
+  stocks Stock[]
+
+  @@map("sectors")
+}
+
+model Industry {
+  code       String @id
+  name       String
+  sectorCode String
+
+  stocks Stock[]
+
+  @@index([sectorCode])
+  @@map("industries")
+}
+
+// =============================================================================
+//  PORTFOLIO ZONE
+// =============================================================================
+
 model Portfolio {
-  id          String   @id @default(cuid())
-  userId      String
-  name        String
-  description String?
-  currency    String   @default("USD")
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String    @id @default(cuid())
+  userId       String
+  name         String
+  description  String?
+  baseCurrency String    @default("USD")
+  lotMethod    LotMethod @default(FIFO)
+  isPrimary    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
 
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  transactions Transaction[]
-  snapshots    PortfolioSnapshot[]
+  user              User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions      Transaction[]
+  holdings          Holding[]
+  snapshots         PortfolioSnapshot[]
+  metrics           PerformanceMetric[]
+  sectorAllocations SectorAllocationSnapshot[]
 
-  @@index([userId])
+  @@unique([userId, name])
+  @@index([userId, deletedAt])
+  @@map("portfolios")
 }
 
 model Transaction {
   id          String          @id @default(cuid())
   portfolioId String
-  symbol      String
-  type        String          // BUY | SELL | DIVIDEND | SPLIT
-  quantity    Float
-  price       Float
-  fees        Float           @default(0)
-  executedAt  DateTime        @default(now())
-  notes       String?
-  createdAt   DateTime        @default(now())
+  assetId     String
+  type        TransactionType
+  quantity    Decimal         @db.Decimal(20, 8)
+  price       Decimal         @db.Decimal(20, 8)
+  fees        Decimal         @default(0) @db.Decimal(20, 8)
+  tax         Decimal         @default(0) @db.Decimal(20, 8)
+  currency    String
+  fxRate      Decimal?        @db.Decimal(20, 10)
+  executedAt  DateTime
+  notes       String?         @db.Text
 
-  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  correctionOf String?
+  correctedBy  Transaction?  @relation("Correction", fields: [correctionOf], references: [id])
+  corrections  Transaction[] @relation("Correction")
 
-  @@index([portfolioId, symbol])
+  externalId String?
+
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+
+  portfolio       Portfolio        @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  asset           Asset            @relation(fields: [assetId], references: [id])
+  lots            TransactionLot[] @relation("LotOrigin")
+  lotConsumptions LotConsumption[]
+
+  @@unique([portfolioId, externalId])
   @@index([portfolioId, executedAt(sort: Desc)])
+  @@index([portfolioId, assetId, executedAt(sort: Desc)])
+  @@index([assetId, executedAt(sort: Desc)])
+  @@map("transactions")
 }
 
-model Stock {
-  symbol     String  @id
-  name       String
-  exchange   String
-  sector     String
-  logoUrl    String?
-  marketCap  Float?
-  peRatio    Float?
-  updatedAt  DateTime @updatedAt
+model TransactionLot {
+  id                String   @id @default(cuid())
+  transactionId     String
+  portfolioId       String
+  assetId           String
+  originalQuantity  Decimal  @db.Decimal(20, 8)
+  remainingQuantity Decimal  @db.Decimal(20, 8)
+  costBasis         Decimal  @db.Decimal(20, 8)
+  acquiredAt        DateTime
+  isClosed          Boolean  @default(false)
 
-  priceSnapshots PriceSnapshot[]
-  watchlistItems WatchlistItem[]
-  alerts         Alert[]
+  transaction  Transaction      @relation("LotOrigin", fields: [transactionId], references: [id], onDelete: Cascade)
+  consumptions LotConsumption[]
+
+  @@index([portfolioId, assetId, acquiredAt, isClosed])
+  @@index([portfolioId, assetId, costBasis(sort: Desc), isClosed])
+  @@map("transaction_lots")
 }
 
-model PriceSnapshot {
-  id     String   @id @default(cuid())
-  symbol String
-  date   DateTime
-  open   Float
-  high   Float
-  low    Float
-  close  Float
-  volume Float
+model LotConsumption {
+  id                String   @id @default(cuid())
+  lotId             String
+  sellTransactionId String
+  quantity          Decimal  @db.Decimal(20, 8)
+  proceeds          Decimal  @db.Decimal(20, 8)
+  costBasis         Decimal  @db.Decimal(20, 8)
+  realizedPnL       Decimal  @db.Decimal(20, 8)
+  consumedAt        DateTime @default(now())
 
-  stock Stock @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+  lot             TransactionLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  sellTransaction Transaction    @relation(fields: [sellTransactionId], references: [id], onDelete: Cascade)
 
-  @@unique([symbol, date])
-  @@index([symbol, date(sort: Desc)])
+  @@index([sellTransactionId])
+  @@index([lotId])
+  @@map("lot_consumptions")
 }
 
-model PortfolioSnapshot {
-  id          String   @id @default(cuid())
-  portfolioId String
-  date        DateTime
-  totalValue  Float
-  totalInvested Float
-  pnl         Float
+model Holding {
+  id                String   @id @default(cuid())
+  portfolioId       String
+  assetId           String
+  quantity          Decimal  @db.Decimal(20, 8)
+  avgCostBasis      Decimal  @db.Decimal(20, 8)
+  totalCost         Decimal  @db.Decimal(20, 8)
+  realizedPnL       Decimal  @default(0) @db.Decimal(20, 8)
+  firstAcquiredAt   DateTime
+  lastTransactionAt DateTime
+  updatedAt         DateTime @updatedAt
 
   portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  asset     Asset     @relation(fields: [assetId], references: [id])
 
-  @@unique([portfolioId, date])
-  @@index([portfolioId, date(sort: Desc)])
+  @@unique([portfolioId, assetId])
+  @@index([portfolioId])
+  @@index([assetId])
+  @@map("holdings")
 }
+
+// =============================================================================
+//  MARKET DATA ZONE
+// =============================================================================
+
+model Quote {
+  assetId       String   @id
+  price         Decimal  @db.Decimal(20, 8)
+  change        Decimal  @db.Decimal(20, 8)
+  changePercent Decimal  @db.Decimal(10, 4)
+  volume        Decimal  @db.Decimal(20, 0)
+  dayHigh       Decimal? @db.Decimal(20, 8)
+  dayLow        Decimal? @db.Decimal(20, 8)
+  dayOpen       Decimal? @db.Decimal(20, 8)
+  previousClose Decimal  @db.Decimal(20, 8)
+  bid           Decimal? @db.Decimal(20, 8)
+  ask           Decimal? @db.Decimal(20, 8)
+  bidSize       Int?
+  askSize       Int?
+  marketState   String   @default("CLOSED")
+  timestamp     DateTime
+  updatedAt     DateTime @updatedAt
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([timestamp])
+  @@map("quotes")
+}
+
+// PARTITION-READY: range-partition by barDate (monthly) once volume justifies.
+model PriceBar {
+  id            String   @id @default(cuid())
+  assetId       String
+  barDate       DateTime @db.Date
+  interval      String
+  open          Decimal  @db.Decimal(20, 8)
+  high          Decimal  @db.Decimal(20, 8)
+  low           Decimal  @db.Decimal(20, 8)
+  close         Decimal  @db.Decimal(20, 8)
+  volume        Decimal  @db.Decimal(20, 0)
+  adjustedClose Decimal? @db.Decimal(20, 8)
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([assetId, interval, barDate])
+  @@index([assetId, interval, barDate(sort: Desc)])
+  @@map("price_bars")
+}
+
+model CorporateAction {
+  id            String              @id @default(cuid())
+  assetId       String
+  type          CorporateActionType
+  effectiveDate DateTime            @db.Date
+  ratio         Decimal?            @db.Decimal(20, 8)
+  newAssetId    String?
+  amount        Decimal?            @db.Decimal(20, 8)
+  notes         String?             @db.Text
+  appliedAt     DateTime?
+  createdAt     DateTime            @default(now())
+
+  asset Asset @relation(fields: [assetId], references: [id])
+
+  @@index([assetId, effectiveDate])
+  @@index([appliedAt])
+  @@map("corporate_actions")
+}
+
+model Dividend {
+  id         String    @id @default(cuid())
+  assetId    String
+  exDate     DateTime  @db.Date
+  recordDate DateTime  @db.Date
+  payDate    DateTime  @db.Date
+  amount     Decimal   @db.Decimal(20, 8)
+  currency   String
+  type       String    @default("CASH")
+  declaredAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  asset Asset @relation(fields: [assetId], references: [id])
+
+  @@unique([assetId, exDate])
+  @@index([payDate])
+  @@map("dividends")
+}
+
+model ExchangeRate {
+  id           String   @id @default(cuid())
+  fromCurrency String
+  toCurrency   String
+  rate         Decimal  @db.Decimal(20, 10)
+  rateDate     DateTime @db.Date
+
+  @@unique([fromCurrency, toCurrency, rateDate])
+  @@index([fromCurrency, toCurrency, rateDate(sort: Desc)])
+  @@map("exchange_rates")
+}
+
+// =============================================================================
+//  WATCHLIST ZONE
+// =============================================================================
 
 model Watchlist {
-  id        String          @id @default(cuid())
+  id        String    @id @default(cuid())
   userId    String
   name      String
-  createdAt DateTime        @default(now())
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
 
   user  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   items WatchlistItem[]
 
-  @@index([userId])
+  @@unique([userId, name])
+  @@index([userId, deletedAt])
+  @@map("watchlists")
 }
 
 model WatchlistItem {
   id          String   @id @default(cuid())
   watchlistId String
-  symbol      String
+  assetId     String
   notes       String?
+  sortOrder   Int      @default(0)
   addedAt     DateTime @default(now())
 
   watchlist Watchlist @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
-  stock     Stock     @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+  asset     Asset     @relation(fields: [assetId], references: [id])
 
-  @@unique([watchlistId, symbol])
-  @@index([watchlistId])
+  @@unique([watchlistId, assetId])
+  @@index([watchlistId, sortOrder])
+  @@map("watchlist_items")
 }
 
+// =============================================================================
+//  SNAPSHOTS & ANALYTICS
+// =============================================================================
+
+// PARTITION-READY: range-partition by snapshotAt (monthly) at production scale.
+model PortfolioSnapshot {
+  id            String         @id @default(cuid())
+  portfolioId   String
+  period        SnapshotPeriod
+  snapshotAt    DateTime
+  totalValue    Decimal        @db.Decimal(20, 2)
+  totalCost     Decimal        @db.Decimal(20, 2)
+  cashBalance   Decimal        @default(0) @db.Decimal(20, 2)
+  unrealizedPnL Decimal        @db.Decimal(20, 2)
+  realizedPnL   Decimal        @db.Decimal(20, 2)
+  dayPnL        Decimal        @db.Decimal(20, 2)
+  holdingsCount Int
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, period, snapshotAt])
+  @@index([portfolioId, snapshotAt(sort: Desc)])
+  @@map("portfolio_snapshots")
+}
+
+model SectorAllocationSnapshot {
+  id          String   @id @default(cuid())
+  portfolioId String
+  snapshotAt  DateTime
+  sectorCode  String
+  value       Decimal  @db.Decimal(20, 2)
+  percent     Decimal  @db.Decimal(10, 4)
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, snapshotAt, sectorCode])
+  @@index([portfolioId, snapshotAt(sort: Desc)])
+  @@map("sector_allocation_snapshots")
+}
+
+model PerformanceMetric {
+  id          String   @id @default(cuid())
+  portfolioId String
+  period      String
+  asOf        DateTime
+
+  returnAbs     Decimal  @db.Decimal(20, 2)
+  returnPercent Decimal  @db.Decimal(10, 4)
+  cagr          Decimal? @db.Decimal(10, 4)
+
+  volatility  Decimal? @db.Decimal(10, 4)
+  sharpeRatio Decimal? @db.Decimal(10, 4)
+  maxDrawdown Decimal? @db.Decimal(10, 4)
+  beta        Decimal? @db.Decimal(10, 4)
+
+  benchmarkCode   String?
+  benchmarkReturn Decimal? @db.Decimal(10, 4)
+  alpha           Decimal? @db.Decimal(10, 4)
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, period, asOf])
+  @@index([portfolioId, period, asOf(sort: Desc)])
+  @@map("performance_metrics")
+}
+
+model Benchmark {
+  code        String  @id
+  name        String
+  description String?
+
+  values BenchmarkValue[]
+
+  @@map("benchmarks")
+}
+
+model BenchmarkValue {
+  id            String   @id @default(cuid())
+  benchmarkCode String
+  date          DateTime @db.Date
+  value         Decimal  @db.Decimal(20, 8)
+  totalReturn   Decimal? @db.Decimal(20, 8)
+
+  benchmark Benchmark @relation(fields: [benchmarkCode], references: [code])
+
+  @@unique([benchmarkCode, date])
+  @@index([benchmarkCode, date(sort: Desc)])
+  @@map("benchmark_values")
+}
+
+// =============================================================================
+//  ALERTS & NOTIFICATIONS
+// =============================================================================
+
 model Alert {
-  id        String   @id @default(cuid())
-  userId    String
-  symbol    String
-  type      String   // PRICE_ABOVE | PRICE_BELOW | CHANGE_PERCENT
-  threshold Float
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
+  id              String     @id @default(cuid())
+  userId          String
+  assetId         String
+  type            AlertType
+  threshold       Decimal    @db.Decimal(20, 8)
+  state           AlertState @default(ACTIVE)
+  triggerCount    Int        @default(0)
+  cooldownMinutes Int        @default(60)
+  lastTriggeredAt DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  deletedAt       DateTime?
 
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  stock Stock @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  asset    Asset          @relation(fields: [assetId], references: [id])
+  triggers AlertTrigger[]
 
-  @@index([symbol, isActive])
+  @@index([assetId, state, deletedAt])
+  @@index([userId, deletedAt])
+  @@map("alerts")
+}
+
+model AlertTrigger {
+  id             String   @id @default(cuid())
+  alertId        String
+  triggeredAt    DateTime @default(now())
+  priceAtTrigger Decimal  @db.Decimal(20, 8)
+  notificationId String?  @unique
+
+  alert        Alert         @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  notification Notification? @relation(fields: [notificationId], references: [id])
+
+  @@index([alertId, triggeredAt(sort: Desc)])
+  @@map("alert_triggers")
+}
+
+// PARTITION-READY: range-partition by createdAt (monthly).
+model Notification {
+  id          String              @id @default(cuid())
+  userId      String
+  channel     NotificationChannel
+  status      NotificationStatus  @default(PENDING)
+  title       String
+  body        String              @db.Text
+  data        Json?
+  scheduledAt DateTime            @default(now())
+  sentAt      DateTime?
+  readAt      DateTime?
+  createdAt   DateTime            @default(now())
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  alertTrigger AlertTrigger?
+
+  @@index([userId, readAt, createdAt(sort: Desc)])
+  @@index([status, scheduledAt])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id       String              @id @default(cuid())
+  userId   String
+  channel  NotificationChannel
+  category String
+  enabled  Boolean             @default(true)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channel, category])
+  @@map("notification_preferences")
+}
+
+model DeviceToken {
+  id         String    @id @default(cuid())
+  userId     String
+  token      String    @unique
+  platform   String
+  deviceId   String?
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId])
+  @@map("device_tokens")
+}
+
+// =============================================================================
+//  SYSTEM & AUDIT
+// =============================================================================
+
+// PARTITION-READY: range-partition by createdAt (monthly).
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  actorEmail String?
+  entity     String
+  entityId   String
+  action     String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+// Transactional outbox — drained by a worker for reliable async event publishing.
+model OutboxEvent {
+  id          String    @id @default(cuid())
+  aggregate   String
+  aggregateId String
+  eventType   String
+  payload     Json
+  createdAt   DateTime  @default(now())
+  publishedAt DateTime?
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
 }

@@ -89,6 +89,81 @@ export const WATCHLISTS_QUERY = gql`
         exchange
         sector
         logoUrl
+        quote {
+          symbol
+          price
+          change
+          changePercent
+        }
+      }
+    }
+  }
+`;
+
+export const MARKET_INDICES_QUERY = gql`
+  query MarketIndices {
+    marketIndices {
+      symbol
+      name
+      value
+      change
+      changePercent
+    }
+  }
+`;
+
+export const STOCK_DETAIL_QUERY = gql`
+  query StockDetail($symbol: ID!, $range: ChartRange!) {
+    stock(symbol: $symbol) {
+      symbol
+      name
+      exchange
+      sector
+      marketCap
+      peRatio
+      dividendYield
+      yearHigh
+      yearLow
+      avgVolume
+      founded
+      employees
+      website
+      description
+      quote {
+        symbol
+        price
+        change
+        changePercent
+        previousClose
+        dayHigh
+        dayLow
+        volume
+      }
+      history(range: $range) {
+        time
+        value
+      }
+      peers {
+        symbol
+        name
+        quote {
+          price
+          changePercent
+        }
+      }
+    }
+  }
+`;
+
+export const TOP_MOVERS_QUERY = gql`
+  query TopMovers($limit: Int) {
+    topMovers(limit: $limit) {
+      symbol
+      name
+      sector
+      quote {
+        price
+        changePercent
       }
     }
   }

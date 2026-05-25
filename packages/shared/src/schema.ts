@@ -27,7 +27,42 @@ export const typeDefs = /* GraphQL */ `
     exchange: String!
     sector: Sector!
     logoUrl: String
+    marketCap: Float
+    peRatio: Float
+    dividendYield: Float
+    yearHigh: Float
+    yearLow: Float
+    avgVolume: Float
+    founded: Int
+    employees: Int
+    website: String
+    description: String
     quote: Quote
+    history(range: ChartRange!): [PricePoint!]!
+    peers: [Stock!]!
+  }
+
+  type PricePoint {
+    time: Float!
+    value: Float!
+  }
+
+  enum ChartRange {
+    DAY
+    WEEK
+    MONTH
+    QUARTER
+    YEAR
+    FIVE_YEAR
+    MAX
+  }
+
+  type MarketIndex {
+    symbol: ID!
+    name: String!
+    value: Float!
+    change: Float!
+    changePercent: Float!
   }
 
   type Quote {
@@ -131,6 +166,7 @@ export const typeDefs = /* GraphQL */ `
     quote(symbol: ID!): Quote
     quotes(symbols: [ID!]!): [Quote!]!
     topMovers(limit: Int): [Stock!]!
+    marketIndices: [MarketIndex!]!
   }
 
   type User {
