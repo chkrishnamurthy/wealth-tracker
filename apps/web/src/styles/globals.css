@@ -1,0 +1,79 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+ * Design tokens. Light theme is the default; [data-theme="dark"] overrides.
+ * Colors follow the universally-recognized fintech convention: green=gain,
+ * red=loss. Numerals are always rendered in a monospaced font for alignment.
+ * ------------------------------------------------------------------------- */
+:root {
+  --color-surface-1: #ffffff;
+  --color-surface-2: #f8fafc;
+  --color-surface-3: #f1f5f9;
+  --color-text-primary: #0f172a;
+  --color-text-secondary: #475569;
+  --color-text-muted: #94a3b8;
+  --color-border: rgba(15, 23, 42, 0.08);
+  --color-border-strong: rgba(15, 23, 42, 0.14);
+  --color-gain: #0ecb81;
+  --color-loss: #f6465d;
+  --color-neutral: #848e9c;
+  --color-brand: #2563eb;
+
+  --font-ui: "Inter", system-ui, -apple-system, sans-serif;
+  --font-data: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+[data-theme="dark"] {
+  --color-surface-1: #0b0e13;
+  --color-surface-2: #12161d;
+  --color-surface-3: #1a2029;
+  --color-text-primary: #e6e9ef;
+  --color-text-secondary: #9aa4b2;
+  --color-text-muted: #5c6470;
+  --color-border: rgba(255, 255, 255, 0.06);
+  --color-border-strong: rgba(255, 255, 255, 0.12);
+  --color-brand: #60a5fa;
+}
+
+html,
+body {
+  background-color: var(--color-surface-1);
+  color: var(--color-text-primary);
+  font-family: var(--font-ui);
+  font-feature-settings: "cv11", "ss01", "ss03";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* All numbers — prices, percentages, volumes — use the data font. */
+.font-data,
+[data-numeric] {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle flash animations for live price ticks. Pure CSS — no re-render cost. */
+@keyframes flash-gain {
+  0% { background-color: rgba(14, 203, 129, 0); }
+  20% { background-color: rgba(14, 203, 129, 0.18); }
+  100% { background-color: rgba(14, 203, 129, 0); }
+}
+@keyframes flash-loss {
+  0% { background-color: rgba(246, 70, 93, 0); }
+  20% { background-color: rgba(246, 70, 93, 0.18); }
+  100% { background-color: rgba(246, 70, 93, 0); }
+}
+.flash-gain { animation: flash-gain 800ms ease-out; }
+.flash-loss { animation: flash-loss 800ms ease-out; }
+
+/* Scrollbar — invisible-ish, fintech aesthetic */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--color-border-strong);
+  border-radius: 999px;
+  border: 2px solid var(--color-surface-1);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); }
