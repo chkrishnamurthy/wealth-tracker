@@ -114,29 +114,121 @@ enum SubscriptionPlan {
 }
 
 // =============================================================================
+//  AUTH ENUMS
+// =============================================================================
+
+enum UserRole {
+  USER
+  ADMIN
+  SUPPORT
+  ANALYTICS
+}
+
+enum UserStatus {
+  ACTIVE
+  PENDING_VERIFICATION
+  LOCKED
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum MfaMethod {
+  NONE
+  TOTP
+  WEBAUTHN
+}
+
+enum SessionStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum VerificationPurpose {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+  MFA_RECOVERY
+  EMAIL_CHANGE
+}
+
+enum AuditAction {
+  USER_SIGNUP
+  USER_LOGIN_SUCCESS
+  USER_LOGIN_FAILED
+  USER_LOGOUT
+  USER_PASSWORD_CHANGED
+  USER_PASSWORD_RESET
+  USER_EMAIL_VERIFIED
+  USER_EMAIL_CHANGED
+  USER_MFA_ENROLLED
+  USER_MFA_DISABLED
+  SESSION_REVOKED
+  SESSION_REVOKED_ALL
+  REFRESH_TOKEN_REUSE
+  OAUTH_LINKED
+  OAUTH_UNLINKED
+  OAUTH_LOGIN
+  ROLE_GRANTED
+  ROLE_REVOKED
+  SUSPICIOUS_LOGIN
+  ACCOUNT_LOCKED
+  ACCOUNT_UNLOCKED
+}
+
+// =============================================================================
 //  IDENTITY ZONE
 // =============================================================================
 
 model User {
-  id            String    @id @default(cuid())
-  email         String    @unique
-  emailVerified DateTime?
-  name          String?
-  imageUrl      String?
-  passwordHash  String?
+  id              String    @id @default(cuid())
+  email           String    @unique
+  emailNormalized String    @unique
+  emailVerified   DateTime?
+  name            String?
+  imageUrl        String?
 
+  // Credentials
+  passwordHash      String?
+  passwordAlgo      String    @default("argon2id")
+  passwordChangedAt DateTime?
+
+  // Authorization
+  role   UserRole   @default(USER)
+  status UserStatus @default(PENDING_VERIFICATION)
+
+  // MFA
+  mfaMethod     MfaMethod @default(NONE)
+  mfaSecretEnc  String?
+  mfaEnrolledAt DateTime?
+
+  // Brute-force defense
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+
+  // Global token invalidation — bump to invalidate every JWT for this user
+  tokenVersion Int @default(0)
+
+  // Application preferences
   plan         SubscriptionPlan @default(FREE)
   baseCurrency String           @default("USD")
   timezone     String           @default("UTC")
   locale       String           @default("en-US")
 
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  lastSeenAt DateTime?
-  deletedAt  DateTime?
+  // Login telemetry
+  lastLoginAt DateTime?
+  lastLoginIp String?
+  lastSeenAt  DateTime?
+
+  // Lifecycle
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
 
   accounts                Account[]
   sessions                Session[]
+  refreshTokens           RefreshToken[]
+  verificationTokens      VerificationToken[]
+  mfaRecoveryCodes        MfaRecoveryCode[]
   preferences             UserPreference?
   apiKeys                 ApiKey[]
   portfolios              Portfolio[]
@@ -147,44 +239,128 @@ model User {
   notificationPreferences NotificationPreference[]
   auditLogs               AuditLog[]
 
+  @@index([status])
+  @@index([role])
   @@index([deletedAt])
+  @@index([lockedUntil])
   @@map("users")
 }
 
 model Account {
-  id                String  @id @default(cuid())
+  id                String   @id @default(cuid())
   userId            String
   provider          String
   providerAccountId String
   type              String
-  accessToken       String? @db.Text
-  refreshToken      String? @db.Text
+  accessTokenEnc    String?  @db.Text
+  refreshTokenEnc   String?  @db.Text
+  idTokenEnc        String?  @db.Text
   expiresAt         Int?
   tokenType         String?
   scope             String?
-  idToken           String? @db.Text
+  emailAtLink       String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([provider, providerAccountId])
+  @@unique([userId, provider])
   @@index([userId])
   @@map("accounts")
 }
 
 model Session {
-  id           String   @id @default(cuid())
-  userId       String
-  sessionToken String   @unique
-  expiresAt    DateTime
-  userAgent    String?
-  ipAddress    String?
-  createdAt    DateTime @default(now())
+  id     String        @id @default(cuid())
+  userId String
+  status SessionStatus @default(ACTIVE)
+
+  // Device & origin metadata
+  ipAddress  String?
+  userAgent  String?
+  deviceName String?
+  deviceId   String?
+  geoCountry String?
+  geoCity    String?
+
+  // Lifecycle
+  createdAt     DateTime  @default(now())
+  lastUsedAt    DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  revokedReason String?
+
+  // Auth state at creation
+  mfaVerified   Boolean @default(false)
+  isOAuth       Boolean @default(false)
+  oauthProvider String?
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId, status])
+  @@index([userId, lastUsedAt(sort: Desc)])
+  @@index([expiresAt])
+  @@index([deviceId])
+  @@map("sessions")
+}
+
+model RefreshToken {
+  id            String    @id @default(cuid())
+  sessionId     String
+  userId        String
+  tokenHash     String    @unique
+  parentId      String?
+  family        String
+  createdAt     DateTime  @default(now())
+  expiresAt     DateTime
+  usedAt        DateTime?
+  revokedAt     DateTime?
+  revokedReason String?
+  ipAddress     String?
+  userAgent     String?
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([userId])
+  @@index([family])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model VerificationToken {
+  id         String              @id @default(cuid())
+  userId     String?
+  email      String
+  tokenHash  String              @unique
+  purpose    VerificationPurpose
+  consumedAt DateTime?
+  expiresAt  DateTime
+  createdAt  DateTime            @default(now())
+  ipAddress  String?
+  userAgent  String?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([email, purpose])
+  @@index([expiresAt])
+  @@map("verification_tokens")
+}
+
+model MfaRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([expiresAt])
-  @@map("sessions")
+  @@map("mfa_recovery_codes")
 }
 
 model UserPreference {
@@ -821,22 +997,26 @@ model DeviceToken {
 
 // PARTITION-READY: range-partition by createdAt (monthly).
 model AuditLog {
-  id         String   @id @default(cuid())
+  id         String      @id @default(cuid())
   userId     String?
   actorEmail String?
+  action     AuditAction
   entity     String
   entityId   String
-  action     String
   before     Json?
   after      Json?
   ipAddress  String?
   userAgent  String?
-  createdAt  DateTime @default(now())
+  geoCountry String?
+  riskScore  Int?
+  metadata   Json?
+  createdAt  DateTime    @default(now())
 
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([entity, entityId, createdAt(sort: Desc)])
   @@index([userId, createdAt(sort: Desc)])
+  @@index([action, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
   @@map("audit_logs")
 }

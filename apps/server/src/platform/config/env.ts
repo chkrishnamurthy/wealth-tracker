@@ -63,11 +63,32 @@ export interface AppConfig {
 
   auth: {
     devUserId: string;
-    jwtSecret: string;
     jwtIssuer: string;
+    jwtAudience: string;
     jwtAccessTtlSec: number;
     jwtRefreshTtlSec: number;
-    sessionCookieName: string;
+    jwtPrivateKeyJwk: string | null;          // active Ed25519 key (JWK JSON)
+    jwtPrivateKeyJwkPrevious: string | null;  // previous key, kept for rotation grace
+    accessCookieName: string;
+    refreshCookieName: string;
+    csrfCookieName: string;
+    cookieDomain: string | null;
+    cookieSecure: boolean;
+    sessionTtlSec: number;
+    sessionCacheTtlSec: number;
+    appUrl: string;
+    bcryptOrArgonRounds: number;              // argon2 timeCost (default 3)
+    argonMemoryKb: number;                    // argon2 memoryCost (default 19MB)
+    tokenEncKey: string | null;               // base64 32-byte key for OAuth-token-at-rest
+    tokenEncKid: string;
+  };
+
+  oauth: {
+    google: {
+      clientId: string | null;
+      clientSecret: string | null;
+      redirectUri: string;
+    };
   };
 
   graphql: {
@@ -134,11 +155,36 @@ export function loadConfig(env: RawEnv = process.env): AppConfig {
 
     auth: {
       devUserId: optional(env, "DEV_USER_ID", "dev-user"),
-      jwtSecret: optional(env, "JWT_SECRET", "dev-only-do-not-use-in-prod"),
       jwtIssuer: optional(env, "JWT_ISSUER", "portfolio.local"),
+      jwtAudience: optional(env, "JWT_AUDIENCE", "portfolio.local"),
       jwtAccessTtlSec: num(env, "JWT_ACCESS_TTL_SEC", 15 * 60),
       jwtRefreshTtlSec: num(env, "JWT_REFRESH_TTL_SEC", 30 * 24 * 60 * 60),
-      sessionCookieName: optional(env, "SESSION_COOKIE", "pf_session"),
+      jwtPrivateKeyJwk: env.JWT_PRIVATE_KEY_JWK ?? null,
+      jwtPrivateKeyJwkPrevious: env.JWT_PRIVATE_KEY_JWK_PREVIOUS ?? null,
+      accessCookieName: optional(env, "ACCESS_COOKIE", "pf_access"),
+      refreshCookieName: optional(env, "REFRESH_COOKIE", "pf_refresh"),
+      csrfCookieName: optional(env, "CSRF_COOKIE", "pf_csrf"),
+      cookieDomain: env.COOKIE_DOMAIN ?? null,
+      cookieSecure: bool(env, "COOKIE_SECURE", appEnv === "production"),
+      sessionTtlSec: num(env, "SESSION_TTL_SEC", 30 * 24 * 60 * 60),
+      sessionCacheTtlSec: num(env, "SESSION_CACHE_TTL_SEC", 60),
+      appUrl: optional(env, "APP_URL", "http://localhost:3000"),
+      bcryptOrArgonRounds: num(env, "ARGON2_TIME_COST", 3),
+      argonMemoryKb: num(env, "ARGON2_MEMORY_KB", 19 * 1024),
+      tokenEncKey: env.TOKEN_ENC_KEY_BASE64 ?? null,
+      tokenEncKid: optional(env, "TOKEN_ENC_KID", "k1"),
+    },
+
+    oauth: {
+      google: {
+        clientId: env.GOOGLE_OAUTH_CLIENT_ID ?? null,
+        clientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET ?? null,
+        redirectUri: optional(
+          env,
+          "GOOGLE_OAUTH_REDIRECT_URI",
+          "http://localhost:4000/auth/oauth/google/callback",
+        ),
+      },
     },
 
     graphql: {

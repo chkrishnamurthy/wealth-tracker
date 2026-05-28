@@ -1,6 +1,8 @@
 // Canonical cache key builders. Ensures consistency across the system.
 // Keys are namespaced and include version/TTL hints.
 
+export { CacheTTL } from "./ttl.js";
+
 export const CacheKeys = {
   // Market data
   quote: (symbol: string) => `quote:${symbol}`,

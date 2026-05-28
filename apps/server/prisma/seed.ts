@@ -100,7 +100,14 @@ async function main() {
   console.log("[seed] dev user");
   await prisma.user.upsert({
     where: { id: DEV_USER_ID },
-    create: { id: DEV_USER_ID, email: "dev@portfolio.local", name: "Dev User" },
+    create: {
+      id: DEV_USER_ID,
+      email: "dev@portfolio.local",
+      emailNormalized: "dev@portfolio.local",
+      emailVerified: new Date(),
+      status: "ACTIVE",
+      name: "Dev User",
+    },
     update: {},
   });
 

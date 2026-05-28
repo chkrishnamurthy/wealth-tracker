@@ -49,7 +49,9 @@ export class DataLoader<K, V> {
     try {
       const values = await this.batch.load(keys);
       for (let i = 0; i < keys.length; i++) {
-        this.cache.set(keys[i], values[i]);
+        const k = keys[i]!;
+        const v = values[i] as V;
+        this.cache.set(k, v);
       }
     } catch (err) {
       // On error, requeue and rethrow
